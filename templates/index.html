@@ -44,6 +44,7 @@
   form.inline-form { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
   label.field { font-size: 13px; color: #8b94a7; display: flex;
                 flex-direction: column; gap: 4px; }
+  .form-hint { font-size: 12px; color: #8b94a7; margin-top: 8px; }
   input[type=date], input[type=time] {
     padding: 8px 10px; border: 1px solid #3a4356; border-radius: 8px;
     font-size: 14px; background: #232b3d; color: #e6eaf2;
@@ -241,7 +242,7 @@
 
   <div class="panel">
     <form class="inline-form" method="post" action="/save">
-      <label class="field">Дата
+      <label class="field" title="Время 00:00–11:59 — ночной отбой: относится к предыдущему вечеру. Пример: „16.10, 00:19" — это вечер 15.10">Дата
         <input type="date" name="day" value="{{ today }}" required>
       </label>
       <label class="field">Отбой
@@ -249,6 +250,8 @@
       </label>
       <button type="submit">Сохранить</button>
     </form>
+    <div class="form-hint">Время 00:00–11:59 — ночной отбой: относится к предыдущему вечеру. Пример: „16.10, 00:19" — это вечер 15.10</div>
+    <div class="form-hint" id="inputHint" hidden></div>
   </div>
 
   <div class="panel">
@@ -351,6 +354,49 @@
     window.showAlert = function (opts) {
       return showDialog(Object.assign({ okOnly: true }, opts));
     };
+
+    // --- Живая подсказка конвенции ввода (№16, DECISIONS 30) -------------
+    // Зеркало core.night_key (00:00–11:59 дня D относится к вечеру D-1):
+    // чистая функция от даты/времени. Строка под формой — только
+    // уведомление; серверный flash — источник истины. Пустые/невалидные
+    // поля — строка скрыта; занятые вечера — occupiedEvenings (карта
+    // из шаблона, при пустой истории пустая).
+    (function () {
+      const addForm = document.querySelector('form.inline-form');
+      const hint = document.getElementById('inputHint');
+      if (!addForm || !hint) return;
+      const occupiedEvenings = {{ occupied_evenings | tojson }};
+      const pad2 = n => String(n).padStart(2, '0');
+      function eveningFor(dayStr, timeStr) {             // -> Date|null
+        const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayStr);
+        const t = /^(\d{1,2}):(\d{2})$/.exec(timeStr);
+        if (!m || !t || +t[1] > 23 || +t[2] > 59) return null;
+        const d = new Date(+m[1], +m[2] - 1, +m[3]);
+        if (d.getFullYear() !== +m[1] || d.getMonth() !== +m[2] - 1 ||
+            d.getDate() !== +m[3]) return null;         // невалидная дата
+        if (+t[1] * 60 + +t[2] < 720) d.setDate(d.getDate() - 1);
+        return d;
+      }
+      function updateInputHint() {
+        const ev = eveningFor(addForm.elements.day.value,
+                              addForm.elements.bedtime.value);
+        if (!ev) { hint.hidden = true; return; }
+        const dm = pad2(ev.getDate()) + '.' + pad2(ev.getMonth() + 1);
+        const iso = ev.getFullYear() + '-' + pad2(ev.getMonth() + 1) +
+                    '-' + pad2(ev.getDate());
+        let text = 'относится к вечеру ' + dm;
+        const prevTime = occupiedEvenings[iso];
+        if (prevTime) {
+          text += ' — заменит запись ' + dm + ' ' + prevTime;
+        }
+        hint.textContent = text;
+        hint.hidden = false;
+      }
+      ['day', 'bedtime'].forEach(name => {
+        addForm.elements[name].addEventListener('input', updateInputHint);
+        addForm.elements[name].addEventListener('change', updateInputHint);
+      });
+    })();
 
     // Удаление записи: подтверждение в стиле приложения; при подтверждении —
     // программная отправка формы. Делегирование на document: подтверждение

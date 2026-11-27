@@ -426,3 +426,105 @@ def test_index_renders_gaps_card_and_chart_markers(app_client, empty_db):
     assert "clip: 8" in html
     assert "realRows" in html
     assert "tr.gap-row" in html
+
+
+def test_save_replace_evening_with_night_flashes(app_client, empty_db):
+    """Замена вечерняя→ночная (№16, DECISIONS 30): сохранение ночной
+    записи (16.10, 00:19) поверх занятого вечера 15.10 даёт flash с
+    «заменена» и старым временем; в БД одна запись вечера — (16.10,
+    00:19). Конвенция: дата в форме — календарная дата момента отбоя."""
+    conn = sqlite3.connect(empty_db)
+    try:
+        conn.execute("INSERT INTO sleep_entries (day, bedtime) VALUES (?, ?)",
+                     ("2026-10-15", "22:40"))
+        conn.commit()
+    finally:
+        conn.close()
+    html = app_client.post("/save", data={"day": "2026-10-16",
+                                          "bedtime": "00:19"},
+                           follow_redirects=True).get_data(as_text=True)
+    assert "заменена" in html
+    assert "22:40" in html
+    conn = sqlite3.connect(empty_db)
+    try:
+        rows = conn.execute(
+            "SELECT day, bedtime FROM sleep_entries").fetchall()
+    finally:
+        conn.close()
+    assert rows == [("2026-10-16", "00:19")]
+
+
+def test_save_replace_night_with_evening_flashes(app_client, empty_db):
+    """Замена ночная→вечерняя (№16): симметричный случай — flash содержит
+    «заменена» и старое время; в БД только вечерняя запись."""
+    conn = sqlite3.connect(empty_db)
+    try:
+        conn.execute("INSERT INTO sleep_entries (day, bedtime) VALUES (?, ?)",
+                     ("2026-10-16", "00:19"))
+        conn.commit()
+    finally:
+        conn.close()
+    html = app_client.post("/save", data={"day": "2026-10-15",
+                                          "bedtime": "22:40"},
+                           follow_redirects=True).get_data(as_text=True)
+    assert "заменена" in html
+    assert "00:19" in html
+    conn = sqlite3.connect(empty_db)
+    try:
+        rows = conn.execute(
+            "SELECT day, bedtime FROM sleep_entries").fetchall()
+    finally:
+        conn.close()
+    assert rows == [("2026-10-15", "22:40")]
+
+
+def test_edit_same_evening_no_flash(app_client, empty_db):
+    """Правка времени в том же вечере (№16) — не замена: flash о замене
+    не появляется, запись обновилась."""
+    conn = sqlite3.connect(empty_db)
+    try:
+        conn.execute("INSERT INTO sleep_entries (day, bedtime) VALUES (?, ?)",
+                     ("2026-10-15", "22:40"))
+        conn.commit()
+    finally:
+        conn.close()
+    html = app_client.post(
+        "/save", data={"old_day": "2026-10-15", "old_bedtime": "22:40",
+                       "day": "2026-10-15", "bedtime": "23:30"},
+        follow_redirects=True).get_data(as_text=True)
+    assert "заменена" not in html
+    conn = sqlite3.connect(empty_db)
+    try:
+        rows = conn.execute(
+            "SELECT day, bedtime FROM sleep_entries").fetchall()
+    finally:
+        conn.close()
+    assert rows == [("2026-10-15", "23:30")]
+
+
+def test_replacement_keeps_gap_layer(app_client, empty_db):
+    """Замена не трогает gap-слой №15: после замены в вечере 10.11
+    «пусто»-строки и график работают как в v0.15.0 (№16, регресс)."""
+    conn = sqlite3.connect(empty_db)
+    try:
+        conn.executemany(
+            "INSERT INTO sleep_entries (day, bedtime) VALUES (?, ?)",
+            [("2026-11-10", "23:30"), ("2026-11-11", "22:40"),
+             ("2026-11-14", "23:00")])
+        conn.commit()
+    finally:
+        conn.close()
+    html = app_client.post("/save", data={"day": "2026-11-11",
+                                          "bedtime": "00:19"},
+                           follow_redirects=True).get_data(as_text=True)
+    assert "заменена" in html and "23:30" in html    # заменён вечер 10.11
+    assert html.count('class="badge-gap"') == 2      # 12.11 и 13.11
+    assert "spanGaps: false" in html                 # маркеры v0.15.0 целы
+    conn = sqlite3.connect(empty_db)
+    try:
+        rows = conn.execute(
+            "SELECT day, bedtime FROM sleep_entries ORDER BY day").fetchall()
+    finally:
+        conn.close()
+    assert rows == [("2026-11-11", "00:19"), ("2026-11-11", "22:40"),
+                    ("2026-11-14", "23:00")]

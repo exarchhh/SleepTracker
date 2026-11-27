@@ -48,7 +48,7 @@ if getattr(sys, "frozen", False):
         except OSError:
             pass
 
-VERSION = "0.15.0"          # MAJ.MIN.PATCH — единственная точка истины; синхронизация проверяется tests/test_version_sync.py
+VERSION = "0.16.0"          # MAJ.MIN.PATCH — единственная точка истины; синхронизация проверяется tests/test_version_sync.py
 
 COLOR_WINDOW_DAYS = 90   # окно якоря окраски, дней (DECISIONS 25; кандидат в настройки — BACKLOG, Этап 2)
 COLOR_FLOOR_MIN = 120    # floor якоря окраски, минут (DECISIONS 25; кандидат в настройки)
@@ -409,6 +409,12 @@ def index():
     ideal_bedtime = "%02d:%02d" % divmod(core.IDEAL_MINUTES, 60)
     # Эффективные даты вечеров — общая основа пропусков истории и графика.
     eff_dates = [_effective_evening_date(r) for r in state]
+    # Карта занятых вечеров для живой подсказки ввода (№16, DECISIONS 30):
+    # ISO вечера -> время записи; идёт в шаблон независимо от chart_data
+    # (в том числе при пустой истории — {}).
+    occupied_evenings = {
+        _effective_evening_date(r).isoformat(): r["input_bedtime"]
+        for r in state}
     if request.args.get("fragment") == "1":
         # Fragment-режим (v0.14.0): только НОВЫЕ строки истории — записи,
         # не попавшие в уже показанные shown. start/end через положительные
@@ -491,6 +497,7 @@ def index():
         history_step=HISTORY_STEP,
         burn_limit=core.MAX_BURN_PER_DAY,
         ideal_bedtime=ideal_bedtime,
+        occupied_evenings=occupied_evenings,
         today=_date.today().isoformat(),
         version=VERSION,
         ghosted_nights=ghosted_nights,
@@ -579,6 +586,19 @@ def save():
         e_date = _date.fromordinal(
             evening_key + _date(1970, 1, 1).toordinal())
         e_plus = (e_date + timedelta(days=1)).isoformat()
+        # №16 (DECISIONS 30): молчаливая замена запрещена — Rule 2 ниже
+        # очистит оба слота целевого вечера; если там есть записи, сообщаем
+        # явно. Правимая запись уже удалена выше (old_day/old_bedtime),
+        # поэтому перезапись самой собой при правке в flash не попадает.
+        replaced = conn.execute(
+            "SELECT day, bedtime FROM sleep_entries WHERE "
+            "(day=? AND bedtime>='12:00') OR (day=? AND bedtime<'12:00') "
+            "ORDER BY day, bedtime",
+            (e_date.isoformat(), e_plus)).fetchall()
+        if replaced:
+            old_times = " и ".join(r["bedtime"] for r in replaced)
+            flash("Запись вечера %s (было %s) заменена на %s" % (
+                e_date.strftime("%d.%m"), old_times, bedtime))
         conn.execute(
             "DELETE FROM sleep_entries WHERE day=? AND bedtime>='12:00'",
             (e_date.isoformat(),))
