@@ -211,4 +211,4 @@ git config user.email "38688838+exarchhh@users.noreply.github.com"
 
 ---
 
-*Последнее обновление: v0.16.0*
+*Последнее обновление: v0.17.0*

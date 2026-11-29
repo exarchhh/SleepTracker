@@ -528,3 +528,65 @@ def test_replacement_keeps_gap_layer(app_client, empty_db):
         conn.close()
     assert rows == [("2026-11-11", "00:19"), ("2026-11-11", "22:40"),
                     ("2026-11-14", "23:00")]
+
+# --- №18 (v0.17.0, DECISIONS 32): подстрока «пропусков всего» в карточке
+# «Записей» — серверный слой отображения на основе эффективных вечеров.
+
+
+def _insert_canonical_rows(empty_db):
+    """Каноническая картина данных (№18): 145 вечеров 01.08–24.12.2026,
+    пропуски 09.08 и 24–26.08.2026 — 141 запись, «пропусков всего» = 4."""
+    skip = {"2026-08-09", "2026-08-24", "2026-08-25", "2026-08-26"}
+    start = date(2026, 8, 1)
+    days = [(start + timedelta(days=i)).isoformat() for i in range(145)]
+    rows = [(d, "23:00") for d in days if d not in skip]
+    assert len(rows) == 141 and len(skip) == 4
+    conn = sqlite3.connect(empty_db)
+    try:
+        conn.executemany(
+            "INSERT INTO sleep_entries (day, bedtime) VALUES (?, ?)", rows)
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def test_records_card_gaps_total_canonical(app_client, empty_db):
+    """Каноническая картина: подстрока «пропусков всего: 4», счётчик
+    «Записей» = 141 (№18, DECISIONS 32; пропуски 09.08, 24–26.08)."""
+    _insert_canonical_rows(empty_db)
+    html = app_client.get("/").get_data(as_text=True)
+    assert "пропусков всего: 4" in html
+    assert '<div class="value">141</div>' in html
+
+
+def test_records_card_gaps_total_empty_db(app_client, empty_db):
+    """Пустая БД: «пропусков всего: 0», «Записей» = 0; подстрока —
+    серверный HTML, литералов новых данных в JS-блоках нет (урок №16:
+    валидационный тест chartData остаётся зелёным)."""
+    html = app_client.get("/").get_data(as_text=True)
+    assert "пропусков всего: 0" in html
+    assert '<div class="value">0</div>' in html
+    scripts = re.findall(r"<script.*?</script>", html, flags=re.S)
+    assert scripts, "JS-блоки в html ожидаемы"
+    assert all("пропусков всего" not in s and "gaps_total" not in s
+               for s in scripts), "подстрока — только серверный HTML"
+
+
+def test_records_card_gaps_total_single_record(app_client, empty_db):
+    """Одна запись: «пропусков всего: 0» — между концами диапазона нет
+    вечеров без записи (№18)."""
+    app_client.post("/save", data={"day": "2026-11-10", "bedtime": "23:30"})
+    html = app_client.get("/").get_data(as_text=True)
+    assert "пропусков всего: 0" in html
+    assert '<div class="value">1</div>' in html
+
+
+def test_records_card_gaps_total_period_independent(app_client, empty_db):
+    """Подстрока «пропусков всего» не зависит от выбранного периода:
+    рендер / и /?show_all=1 даёт одинаковое N (№18, DECISIONS 32)."""
+    _insert_canonical_rows(empty_db)
+    n1 = app_client.get("/").get_data(as_text=True)
+    n2 = app_client.get("/", query_string={"show_all": "1"}).get_data(
+        as_text=True)
+    assert "пропусков всего: 4" in n1 and "пропусков всего: 4" in n2
+

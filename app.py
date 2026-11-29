@@ -48,7 +48,7 @@ if getattr(sys, "frozen", False):
         except OSError:
             pass
 
-VERSION = "0.16.0"          # MAJ.MIN.PATCH — единственная точка истины; синхронизация проверяется tests/test_version_sync.py
+VERSION = "0.17.0"          # MAJ.MIN.PATCH — единственная точка истины; синхронизация проверяется tests/test_version_sync.py
 
 COLOR_WINDOW_DAYS = 90   # окно якоря окраски, дней (DECISIONS 25; кандидат в настройки — BACKLOG, Этап 2)
 COLOR_FLOOR_MIN = 120    # floor якоря окраски, минут (DECISIONS 25; кандидат в настройки)
@@ -415,6 +415,16 @@ def index():
     occupied_evenings = {
         _effective_evening_date(r).isoformat(): r["input_bedtime"]
         for r in state}
+
+    # «пропусков всего» (№18, DECISIONS 32): синтетические «пусто»-строки
+    # за всё время — вечера между первой и последней записью без записи,
+    # та же основа эффективных вечеров, что у gap-слоя (№15). Только слой
+    # отображения: compute_state, стрики, штрафы и total_count не трогает;
+    # от выбранного периода графика не зависит (рендерится сервером).
+    busy = set(eff_dates)
+    gaps_total = (sum(1 for d in _gap_dates_between(eff_dates[0],
+                                                    eff_dates[-1])
+                      if d not in busy) if eff_dates else 0)
     if request.args.get("fragment") == "1":
         # Fragment-режим (v0.14.0): только НОВЫЕ строки истории — записи,
         # не попавшие в уже показанные shown. start/end через положительные
@@ -489,6 +499,7 @@ def index():
         color_anchor=compute_color_anchor(state),
         last_bedtime=last_bedtime,
         total_count=total_count,
+        gaps_total=gaps_total,
         current_streak=current_streak,
         streak_word=streak_word,
         avg_bedtime=avg_bedtime,
