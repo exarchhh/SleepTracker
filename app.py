@@ -4,6 +4,7 @@
 Основная логика расчёта штрафа вынесена в модуль `core` (см. core.compute_state).
 """
 
+import math
 import os
 import shutil
 import sqlite3
@@ -47,7 +48,11 @@ if getattr(sys, "frozen", False):
         except OSError:
             pass
 
-VERSION = "0.11.1"          # MAJ.MIN.PATCH — синхронно с README.md
+VERSION = "0.17.0"          # MAJ.MIN.PATCH — единственная точка истины; синхронизация проверяется tests/test_version_sync.py
+
+COLOR_WINDOW_DAYS = 90   # окно якоря окраски, дней (DECISIONS 25; кандидат в настройки — BACKLOG, Этап 2)
+COLOR_FLOOR_MIN = 120    # floor якоря окраски, минут (DECISIONS 25; кандидат в настройки)
+HISTORY_STEP = 10   # порция подгрузки истории (кандидат в настройки — BACKLOG, Этап 2)
 
 app = Flask(__name__)
 app.secret_key = os.urandom(32)  # нужен для flash-сообщений об ошибках ввода
@@ -91,26 +96,46 @@ def init_db():
 # Данные для графика (Chart.js)
 # ---------------------------------------------------------------------------
 
+def _effective_evening_date(r):
+    """Эффективная дата вечера записи state (datetime.date).
+
+    Ночная запись (level 1) относится к предыдущему вечеру через
+    core.effective_evening — общий способ build_chart_data (дисплейная
+    дата) и compute_color_anchor (окно якоря окраски). Поведение не
+    меняется.
+    """
+    if r["level"] == 1:
+        disp_day, _, _ = core.effective_evening(
+            r["input_day"], r["input_bedtime"])
+    else:
+        disp_day = r["input_day"]
+    return datetime.strptime(disp_day, "%Y-%m-%d").date()
+
+
 def build_chart_data(state):
     """Список [{'date': 'DD.MM', 'full_date': ISO, 'fine': N,
-    'bedtime_min': M, 'delta': D}, ...] для фронтенда (Chart.js).
+    'bedtime_min': M, 'delta': D, 'fine_gain': G}, ...] для фронтенда
+    (Chart.js).
 
     Каждая запись state -> точка на графике: эффективная дата вечера
     (ночные сдвиги относятся к предыдущему вечеру) и штраф после вечера.
     bedtime_min — минуты отбоя относительно полудня предыдущего дня
     (послеполуночный отбой даёт >720), нужен для динамического среднего.
     delta — отклонение отбоя от идеала в минутах (>0 опоздание, <0 ранний
-    отбой), берётся из уже посчитанного state; логика расчёта штрафа НЕ
-    затрагивается — только обогащение данных для фронтенда (тултипы).
+    отбой), берётся из уже посчитанного state. fine_gain — прирост/сгорание
+    штрафа за вечер (fine_after − fine_before), нужен для тултипа. Логика
+    расчёта штрафа НЕ затрагивается — только обогащение данных для
+    фронтенда (тултипы).
+
+    Пропуски (№15, DECISIONS 29): между парами соседних записей вставляются
+    дисплейные «пусто»-точки (gap: True; fine/bedtime_min/delta/fine_gain
+    = None) для календарных дней строго между их эффективными датами
+    вечеров. Только слой отображения: линия рвётся (spanGaps: false), тик
+    даты пропуска серый; JS-статистика фильтрует их по признаку gap.
     """
     chart_data = []
     for idx, r in enumerate(state):
-        if r["level"] == 1:
-            disp_day, _, _ = core.effective_evening(
-                r["input_day"], r["input_bedtime"])
-        else:
-            disp_day = r["input_day"]
-        d = datetime.strptime(disp_day, "%Y-%m-%d")
+        d = _effective_evening_date(r)
         hh, mm = map(int, r["input_bedtime"].split(":"))
         # Отбой после полуночи — продолжение предыдущего вечера:
         # нормализуем к единой шкале вечера (23:00 -> 1380, 01:30 -> 1530),
@@ -125,7 +150,19 @@ def build_chart_data(state):
                            "fine": r["fine_after"],
                            "bedtime_min": bedtime_min,
                            "delta": r.get("delta", 0),
+                           "fine_gain": r["fine_after"] - r["fine_before"],
                            "_order": idx})
+        if idx + 1 < len(state):
+            nxt = _effective_evening_date(state[idx + 1])
+            for gap_day in _gap_dates_between(d, nxt):
+                # «Пусто»-точка пропуска (№15, DECISIONS 29): только слой
+                # отображения — null-значения и признак gap; JS рвёт линию,
+                # серый тик, статистику не трогает.
+                chart_data.append({"date": gap_day.strftime("%d.%m"),
+                                   "full_date": gap_day.strftime("%Y-%m-%d"),
+                                   "fine": None, "bedtime_min": None,
+                                   "delta": None, "fine_gain": None,
+                                   "gap": True, "_order": idx})
     # Гарантируем сортировку по дате и хронологии внутри вечера
     # (вечерняя запись lvl0 раньше ночной lvl1). Chart.js рисует линию
     # только по отсортированным данным; state уже отсортирован, но
@@ -134,6 +171,50 @@ def build_chart_data(state):
     for p in chart_data:
         del p["_order"]
     return chart_data
+
+
+# ---------------------------------------------------------------------------
+# Двойной формат штрафа и якорь окраски (v0.12.0 — только чтение state)
+# ---------------------------------------------------------------------------
+
+def fmt_fine(m):
+    """Двойной формат штрафа v2: «N мин» / «N мин · H ч [M м]» (Приложение Б.1)."""
+    if m < 60:
+        return "%d мин" % m
+    h, mm = divmod(m, 60)
+    if mm:
+        return "%d мин · %d ч %d м" % (m, h, mm)
+    return "%d мин · %d ч" % (m, h)
+
+
+def fmt_fine_parts(m):
+    """Карточки: строка 1 «N мин», строка 2 «H ч [M м]» (пусто при m < 60)."""
+    if m < 60:
+        return {"min": "%d мин" % m, "hm": ""}
+    h, mm = divmod(m, 60)
+    return {"min": "%d мин" % m,
+            "hm": ("%d ч %d м" % (h, mm)) if mm else ("%d ч" % h)}
+
+
+def compute_color_anchor(state, today=None):
+    """Якорь единой шкалы окраски штрафа (Приложение Б.2; DECISIONS 25).
+
+    max(COLOR_FLOOR_MIN, P95 штрафов за окно COLOR_WINDOW_DAYS дней от
+    today) — вариант «О3»: устойчив к единичному рекорду (P95 выброс
+    отбрасывает) и «оживает» после возврата к нулю (окно очищается —
+    первый срыв виден сразу). Перцентиль — nearest-rank:
+    sorted_fines[ceil(0.95 * n) - 1]. Дата записи — эффективная дата
+    вечера (ночная запись относится к предыдущему вечеру), штраф записи —
+    fine_after. Пустое окно или все штрафы окна 0 -> floor.
+    """
+    today = today or _date.today()
+    window_start = today - timedelta(days=COLOR_WINDOW_DAYS - 1)
+    fines = sorted(r["fine_after"] for r in state
+                   if window_start <= _effective_evening_date(r) <= today)
+    if not fines:
+        return COLOR_FLOOR_MIN
+    p95 = fines[math.ceil(0.95 * len(fines)) - 1]
+    return max(COLOR_FLOOR_MIN, p95)
 
 
 # ---------------------------------------------------------------------------
@@ -219,28 +300,17 @@ def _post_guard():
 # Роуты
 # ---------------------------------------------------------------------------
 
-@app.route("/")
-def index():
-    show_all = request.args.get("show_all", "0") == "1"
-    conn = get_db()
+def _show_count(raw):
+    """Порция истории: int >= 1; мусор/отсутствие -> HISTORY_STEP (Б.2)."""
     try:
-        db_rows = conn.execute(
-            "SELECT day, bedtime FROM sleep_entries").fetchall()
-        # Память об удалённых ночах (ghost-блокировка, v0.10.0): вечер
-        # хранится как ключ эпохи (night_key) — превращаем его обратно
-        # в дату вечера для блока «Разрешить повторный ввод».
-        ghost_rows = conn.execute(
-            "SELECT evening_day FROM deleted_nights ORDER BY evening_day"
-        ).fetchall()
-    finally:
-        conn.close()
+        n = int(raw)
+    except (TypeError, ValueError):
+        return HISTORY_STEP
+    return n if n >= 1 else HISTORY_STEP
 
-    entries = [{"day": r["day"], "bedtime": r["bedtime"]} for r in db_rows]
-    state = core.compute_state(entries)
-    total_count = len(state)
-    # История показывается от последней даты к более ранним.
-    view = (state if show_all else state[-10:])[::-1]
 
+def _build_rows(view):
+    """Строки таблицы истории из state-записей (страница и fragment — общий код)."""
     rows = []
     for r in view:
         # Ночная запись (отбой 00:00-11:59) относится к вечеру ПРЕДЫДУЩЕГО
@@ -259,10 +329,130 @@ def index():
             delta_class = "delta-neg"
         else:
             delta_text, delta_class = "0", ""
-        fine = r["fine_after"]
-        fine_class_row = "green" if fine == 0 else ("yellow" if fine < 300 else "red")
         rows.append({**r, "day_human": day_human, "delta_text": delta_text,
-                     "delta_class": delta_class, "fine_class_row": fine_class_row})
+                     "delta_class": delta_class})
+    return rows
+
+
+def _gap_dates_between(d1, d2):
+    """Календарные дни строго между d1 и d2 (обе границы исключены).
+
+    Единица слоя отображения пропусков (№15, DECISIONS 29): даты без
+    записей внутри диапазона данных. Нигде не хранятся, вычисляются при
+    рендере; compute_state и статистику не затрагивают.
+    """
+    out = []
+    cur = d1 + timedelta(days=1)
+    while cur < d2:
+        out.append(cur)
+        cur += timedelta(days=1)
+    return out
+
+
+def _gap_row(gap_day, ideal_bedtime):
+    """Дисплейная «пусто»-строка истории для дня пропуска (№15).
+
+    Только данные показа: ISO-дата для inline-формы OK, человекочитаемая
+    дата в формате реальных строк, признак gap для ветки шаблона.
+    """
+    return {
+        "gap": True,
+        "gap_iso": gap_day.isoformat(),
+        "day_human": gap_day.strftime("%d.%m.%Y") + " ("
+                     + core.DAY_MAP[gap_day.strftime("%a")] + ")",
+        "ideal_bedtime": ideal_bedtime,
+    }
+
+
+def _display_rows(state, eff_dates, lo, hi, ideal_bedtime):
+    """Строки истории окна state[lo:hi] с «пусто»-строками, новые сверху.
+
+    Для каждой записи i (от hi-1 к lo): строка записи, затем — если i-1
+    тоже в окне (i-1 >= lo) — «пусто»-строки пары (i-1, i) от поздних к
+    ранним. Пропуски пары, чья старшая запись за окном, не показываются
+    (строка «висела» бы без верхней границы); они появятся вместе со
+    следующим фрагментом подгрузки (§2.1.в).
+    """
+    real = _build_rows(state[lo:hi][::-1])
+    out = []
+    for pos, row in enumerate(real):
+        out.append(row)
+        i = hi - 1 - pos
+        if i - 1 >= lo:
+            gaps = _gap_dates_between(eff_dates[i - 1], eff_dates[i])
+            out.extend(_gap_row(d, ideal_bedtime) for d in reversed(gaps))
+    return out
+
+
+@app.route("/")
+def index():
+    show_all = request.args.get("show_all", "0") == "1"
+    show_count = _show_count(request.args.get("show_count"))
+    conn = get_db()
+    try:
+        db_rows = conn.execute(
+            "SELECT day, bedtime FROM sleep_entries").fetchall()
+        # Память об удалённых ночах (ghost-блокировка, v0.10.0): вечер
+        # хранится как ключ эпохи (night_key) — превращаем его обратно
+        # в дату вечера для блока «Разрешить повторный ввод».
+        ghost_rows = conn.execute(
+            "SELECT evening_day FROM deleted_nights ORDER BY evening_day"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    entries = [{"day": r["day"], "bedtime": r["bedtime"]} for r in db_rows]
+    state = core.compute_state(entries)
+    total_count = len(state)
+    # Идеальное время отбоя для «пусто»-строк (№15, DECISIONS 29): из
+    # константы ядра, нигде не хранится (после config.json — из настроек).
+    ideal_bedtime = "%02d:%02d" % divmod(core.IDEAL_MINUTES, 60)
+    # Эффективные даты вечеров — общая основа пропусков истории и графика.
+    eff_dates = [_effective_evening_date(r) for r in state]
+    # Карта занятых вечеров для живой подсказки ввода (№16, DECISIONS 30):
+    # ISO вечера -> время записи; идёт в шаблон независимо от chart_data
+    # (в том числе при пустой истории — {}).
+    occupied_evenings = {
+        _effective_evening_date(r).isoformat(): r["input_bedtime"]
+        for r in state}
+
+    # «пропусков всего» (№18, DECISIONS 32): синтетические «пусто»-строки
+    # за всё время — вечера между первой и последней записью без записи,
+    # та же основа эффективных вечеров, что у gap-слоя (№15). Только слой
+    # отображения: compute_state, стрики, штрафы и total_count не трогает;
+    # от выбранного периода графика не зависит (рендерится сервером).
+    busy = set(eff_dates)
+    gaps_total = (sum(1 for d in _gap_dates_between(eff_dates[0],
+                                                    eff_dates[-1])
+                      if d not in busy) if eff_dates else 0)
+    if request.args.get("fragment") == "1":
+        # Fragment-режим (v0.14.0): только НОВЫЕ строки истории — записи,
+        # не попавшие в уже показанные shown. start/end через положительные
+        # индексы: state[-n:-0] пуст при shown=0, поэтому не используется.
+        # shown НЕ через _show_count: 0 легален («ничего не показано»).
+        try:
+            shown = int(request.args.get("shown", "0"))
+        except ValueError:
+            shown = 0
+        shown = max(0, shown)
+        start = max(0, total_count - show_count)
+        end = max(start, total_count - shown)
+        rows = _display_rows(state, eff_dates, start, end, ideal_bedtime)
+        if rows and end < total_count:
+            # Граница показа: пара (end-1, end) — первая НОВАЯ запись и
+            # старейшая уже показанная. Её «пусто»-строки идут в начале
+            # фрагмента: tbody растёт вниз, они встают между показанной
+            # записью state[end] и первой новой state[end-1].
+            boundary = _gap_dates_between(eff_dates[end - 1], eff_dates[end])
+            rows = [_gap_row(d, ideal_bedtime)
+                    for d in reversed(boundary)] + rows
+        return render_template("_history_rows.html", rows=rows,
+                               burn_limit=core.MAX_BURN_PER_DAY,
+                               ideal_bedtime=ideal_bedtime)
+    # История показывается от последней даты к более ранним; show_all=1
+    # перекрывает порцию show_count (рендерит всё, ссылка «еще» скрыта).
+    lo = 0 if show_all else max(0, total_count - show_count)
+    rows = _display_rows(state, eff_dates, lo, total_count, ideal_bedtime)
 
     if state:
         current_fine = state[-1]["fine_after"]
@@ -272,8 +462,7 @@ def index():
             last["input_bedtime"])
     else:
         current_fine, last_bedtime = 0, None
-    fine_class = "green" if current_fine == 0 else (
-        "yellow" if current_fine < 300 else "red")
+    current_hm = fmt_fine_parts(current_fine)["hm"]
 
     chart_data = build_chart_data(state)
 
@@ -306,13 +495,20 @@ def index():
         rows=rows,
         chart_data=chart_data,
         current_fine=current_fine,
-        fine_class=fine_class,
+        current_hm=current_hm,
+        color_anchor=compute_color_anchor(state),
         last_bedtime=last_bedtime,
         total_count=total_count,
+        gaps_total=gaps_total,
         current_streak=current_streak,
         streak_word=streak_word,
         avg_bedtime=avg_bedtime,
         show_all=show_all,
+        show_count=show_count,
+        history_step=HISTORY_STEP,
+        burn_limit=core.MAX_BURN_PER_DAY,
+        ideal_bedtime=ideal_bedtime,
+        occupied_evenings=occupied_evenings,
         today=_date.today().isoformat(),
         version=VERSION,
         ghosted_nights=ghosted_nights,
@@ -401,6 +597,19 @@ def save():
         e_date = _date.fromordinal(
             evening_key + _date(1970, 1, 1).toordinal())
         e_plus = (e_date + timedelta(days=1)).isoformat()
+        # №16 (DECISIONS 30): молчаливая замена запрещена — Rule 2 ниже
+        # очистит оба слота целевого вечера; если там есть записи, сообщаем
+        # явно. Правимая запись уже удалена выше (old_day/old_bedtime),
+        # поэтому перезапись самой собой при правке в flash не попадает.
+        replaced = conn.execute(
+            "SELECT day, bedtime FROM sleep_entries WHERE "
+            "(day=? AND bedtime>='12:00') OR (day=? AND bedtime<'12:00') "
+            "ORDER BY day, bedtime",
+            (e_date.isoformat(), e_plus)).fetchall()
+        if replaced:
+            old_times = " и ".join(r["bedtime"] for r in replaced)
+            flash("Запись вечера %s (было %s) заменена на %s" % (
+                e_date.strftime("%d.%m"), old_times, bedtime))
         conn.execute(
             "DELETE FROM sleep_entries WHERE day=? AND bedtime>='12:00'",
             (e_date.isoformat(),))
