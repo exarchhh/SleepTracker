@@ -2,7 +2,7 @@
 
 Локальное веб-приложение для учёта времени отбоя и расчёта «штрафа» за опоздания ко сну.
 
-**Текущая версия: 0.17.0** (схема `MAJ.MIN.PATCH`; синхронно с `VERSION` в `app.py`).
+**Текущая версия: 0.18.0** (схема `MAJ.MIN.PATCH`; синхронно с `VERSION` в `app.py`).
 
 ## Идея
 
@@ -65,6 +65,32 @@
 прогон `pytest tests/ -q`; при добавлении фич тесты добавляются, при удалении
 фичи её тесты удаляются вместе с ней; покрытие не деградирует.
 
+## CI
+
+GitHub Actions (`.github/workflows/ci.yml`, DECISIONS 34) проверяет три гейта:
+
+- **pytest + coverage** — полный набор тестов с измерением покрытия; порог
+  берётся из `.coveragerc` (`fail_under = 94`), ниже порога сборка падает;
+- **bandit `-ll`** — статический анализ безопасности: находки уровня
+  Medium/High роняют сборку; допустимые Low — assert'ы в тестах и осознанный
+  B110 в `launcher.py`;
+- **pip-audit** — сканирование окружения проекта на известные уязвимости;
+  ignore-список — только advisory замороженного стека (Flask
+  PYSEC-2026-2151; Werkzeug PYSEC-2026-2046/-2044/-2320/-4312; pytest
+  PYSEC-2026-1845 — фиксы требуют Python ≥ 3.9, DECISIONS 24); advisory
+  в прочих пакетах роняют сборку.
+
+Триггеры: push в `dev` и pull request на `main`. Workflow-файл добавляет
+владелец через веб-интерфейс (у GitHub App нет права Workflows: write).
+
+Локальная симуляция (чистый venv, те же шаги, что в CI):
+
+    python -m pip install -r requirements.txt -r requirements-dev.txt -c constraints.txt
+    python -m pytest tests/ -q --cov
+    python -m pip install bandit pip-audit
+    python -m bandit -ll -r .
+    python -m pip_audit --ignore-vuln PYSEC-2026-2151 --ignore-vuln PYSEC-2026-2046 --ignore-vuln PYSEC-2026-2044 --ignore-vuln PYSEC-2026-2320 --ignore-vuln PYSEC-2026-4312 --ignore-vuln PYSEC-2026-1845
+
 ## Запуск
 
     python -m pip install -r requirements.txt -c constraints.txt
@@ -92,7 +118,8 @@
 - `POST /unlock_night` — явная разблокировка вечернего слота после удаления
   ночной записи (кнопка «Разрешить повторный ввод» на главной странице);
   снимает ghost-память одного вечера, идемпотентен
-- `GET /healthz` — проверка работоспособности
+- `GET /healthz` — проверка работоспособности (при ошибке — «error»/500,
+  без деталей исключения)
 
 POST-роуты проверяют заголовки `Host` / `Origin` / `Sec-Fetch-Site` и
 отклоняют посторонние запросы с 403 (защита от CSRF и DNS-rebinding).

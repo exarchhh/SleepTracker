@@ -48,7 +48,7 @@ if getattr(sys, "frozen", False):
         except OSError:
             pass
 
-VERSION = "0.17.0"          # MAJ.MIN.PATCH — единственная точка истины; синхронизация проверяется tests/test_version_sync.py
+VERSION = "0.18.0"          # MAJ.MIN.PATCH — единственная точка истины; синхронизация проверяется tests/test_version_sync.py
 
 COLOR_WINDOW_DAYS = 90   # окно якоря окраски, дней (DECISIONS 25; кандидат в настройки — BACKLOG, Этап 2)
 COLOR_FLOOR_MIN = 120    # floor якоря окраски, минут (DECISIONS 25; кандидат в настройки)
@@ -257,7 +257,12 @@ def compute_avg_bedtime_period(state, days=None):
             minutes.append(h * 60 + m)
     if not minutes:
         return None
-    avg = round(sum(minutes) / len(minutes))
+    # Half-up, как Math.round в JS (templates/index.html: computeAverageBedtime)
+    # — согласование семантики округления (аудит 12.2026, §5.3): банковское
+    # округление Python при среднем, оканчивающемся на 0.5, давало «00:54»
+    # против «00:55» в JS. Входные значения неотрицательные, поэтому
+    # floor(x + 0.5) — корректный half-up.
+    avg = int(math.floor(sum(minutes) / len(minutes) + 0.5))
     avg %= 1440  # перенос через полночь: "25:30" -> "01:30", как в JS
     return "%02d:%02d" % divmod(avg, 60)
 
@@ -689,13 +694,22 @@ def unlock_night():
 
 @app.route("/healthz")
 def healthz():
+    """Проверка работоспособности: тело «ok»/200 или «error»/500.
+
+    Тело ошибки — без деталей исключения (Ф-14, v0.18.0): внутренние детали
+    (пути БД и т.п.) наружу не уходят. Соединение закрывается в finally —
+    при ошибке execute оно больше не утекает.
+    """
+    conn = None
     try:
         conn = get_db()
         conn.execute("SELECT 1")
-        conn.close()
         return "ok", 200
-    except Exception as exc:  # pragma: no cover
-        return "error: %s" % exc, 500
+    except Exception:
+        return "error", 500
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 def _main():
