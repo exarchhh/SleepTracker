@@ -12,8 +12,8 @@
   (Flask PYSEC-2026-2151; Werkzeug PYSEC-2026-2046/-2044/-2320/-4312; pytest
   PYSEC-2026-1845 — фиксы требуют Python ≥ 3.9); advisory в прочих пакетах
   роняют CI. Триггеры: push в `dev`, pull_request на `main`. Workflow-файл
-  добавляет владелец через веб-интерфейс (у GitHub App нет права Workflows:
-  write); локальная симуляция гейтов — раздел «CI» в README
+  доставлен агентом по токен-схеме §9 (у GitHub App нет права Workflows:
+  write, DECISIONS 35); локальная симуляция гейтов — раздел «CI» в README
 - Конфигурация покрытия `.coveragerc`: `source = .`, omit `tests/` и
   `launcher.py` (точка входа PyInstaller, unit-тестами не покрывается), порог
   `fail_under = 94`; bare `pytest --cov` подхватывает source из конфига;

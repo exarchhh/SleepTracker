@@ -80,8 +80,9 @@ GitHub Actions (`.github/workflows/ci.yml`, DECISIONS 34) проверяет т�
   PYSEC-2026-1845 — фиксы требуют Python ≥ 3.9, DECISIONS 24); advisory
   в прочих пакетах роняют сборку.
 
-Триггеры: push в `dev` и pull request на `main`. Workflow-файл добавляет
-владелец через веб-интерфейс (у GitHub App нет права Workflows: write).
+Триггеры: push в `dev` и pull request на `main`. Workflow-файл доставлен
+агентом по токен-схеме §9 (у GitHub App нет права Workflows: write,
+DECISIONS 35).
 
 Локальная симуляция (чистый venv, те же шаги, что в CI):
 

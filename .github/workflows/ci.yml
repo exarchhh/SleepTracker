@@ -8,8 +8,8 @@
 #      Python >= 3.9); новые advisory тех же пакетов добавляются в список
 #      только с обоснованием «фикс требует Python >= 3.9» в комментарии.
 #      Любой advisory в других пакетах = падение CI.
-# Workflow-файл добавляет владелец через веб-интерфейс: у GitHub App нет
-# права Workflows: write (AGENTS.md §9).
+# Workflow-файл доставлен агентом по токен-схеме §9: у GitHub App нет права
+# Workflows: write, токен имеет Workflows: read/write (DECISIONS 35).
 
 name: CI
 

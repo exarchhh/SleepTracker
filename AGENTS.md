@@ -189,9 +189,11 @@ git config user.email "38688838+exarchhh@users.noreply.github.com"
   файлах, логах).
 
 Плагин GitHub (App) в чате PM имеет право Contents: write (проверено PM
-08.12.2026) и не имеет права Workflows: write — workflow-файлы в репозиторий
-добавляет владелец через веб-интерфейс. Если в чате Кодера плагин даёт 403
-на запись кода — использовать токен по штатной схеме этого раздела.
+08.12.2026) и не имеет права Workflows: write. Токен в чате Кодера
+(fine-grained PAT) с 07.12.2026 имеет права Contents: Read and write,
+Workflows: Read and write, Pull requests: Read and write (DECISIONS 35) —
+код и workflow-файлы доставляются агентом по штатной токен-схеме этого
+раздела.
 
 ## 10. Шаблон отчёта
 
