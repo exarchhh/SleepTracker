@@ -80,3 +80,25 @@ def test_get_routes_not_guarded(app_client):
     """GET-роуты (/ и /healthz) работают без проверок guard'а."""
     assert app_client.get("/").status_code == 200
     assert app_client.get("/healthz").status_code == 200
+
+
+def test_healthz_error_no_details(app_client, monkeypatch):
+    """Ошибка БД в /healthz: 500 и тело без деталей исключения (Ф-14, v0.18.0).
+
+    До v0.18.0 тело было «error: %s» % exc — текст исключения (пути БД и
+    т.п.) уходил в HTTP-ответ; соединение не закрывалось при ошибке
+    execute (утечка). Теперь тело ошибки — «error», соединение закрывается
+    в finally.
+    """
+    import app as app_module
+
+    def _broken_db():
+        raise sqlite3.OperationalError(
+            "unable to open database file: /secret/path/sleep.db")
+
+    monkeypatch.setattr(app_module, "get_db", _broken_db)
+    resp = app_client.get("/healthz")
+    assert resp.status_code == 500
+    body = resp.get_data(as_text=True)
+    assert body == "error"
+    assert "secret" not in body

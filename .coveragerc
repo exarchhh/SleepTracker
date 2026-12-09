@@ -1,0 +1,12 @@
+# Конфигурация покрытия (Задача №21, v0.18.0).
+# Порог 94% — факт 94.21% на Python 3.12. launcher.py в omit: точка входа
+# PyInstaller (запуск сервера), unit-тестами не покрывается. Критерий
+# настройки: bare `pytest --cov` подхватывает source из этого файла.
+[run]
+source = .
+omit =
+    tests/*
+    launcher.py
+
+[report]
+fail_under = 94

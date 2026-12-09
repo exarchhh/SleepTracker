@@ -188,6 +188,13 @@ git config user.email "38688838+exarchhh@users.noreply.github.com"
 - После работы убедиться, что токен нигде не остался (в конфиге репозитория,
   файлах, логах).
 
+Плагин GitHub (App) в чате PM имеет право Contents: write (проверено PM
+08.12.2026) и не имеет права Workflows: write. Токен в чате Кодера
+(fine-grained PAT) с 07.12.2026 имеет права Contents: Read and write,
+Workflows: Read and write, Pull requests: Read and write (DECISIONS 35) —
+код и workflow-файлы доставляются агентом по штатной токен-схеме этого
+раздела.
+
 ## 10. Шаблон отчёта
 
 В конце каждой задачи публикуй отчёт по шаблону — блок обязателен:
@@ -211,4 +218,4 @@ git config user.email "38688838+exarchhh@users.noreply.github.com"
 
 ---
 
-*Последнее обновление: v0.17.0*
+*Последнее обновление: v0.18.0*
